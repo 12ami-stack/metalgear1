@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8"><title>2D Stealth Game - Balanced Edition</title>
+    <style>
+        body{margin:0;background:#0b0f0d;display:flex;justify-content:center;align-items:center;height:100vh;color:#fff;font-family:monospace;overflow:hidden;user-select:none;}
+        #game-container{position:relative;box-shadow:0 0 30px rgba(0,255,200,.2);}
+        canvas{border:4px solid #2d3f38;background:#121a17;display:block;}
+        #ui{position:absolute;top:15px;left:15px;background:rgba(10,20,15,.85);padding:12px 25px;border:2px solid #00ffcc;border-radius:4px;pointer-events:none;}
+        #ui p{margin:5px 0;font-size:16px;letter-spacing:2px;}
+        #state{font-weight:bold;color:#00ffcc;}
+        .alert{color:#ff3333!important;animation:b .4s infinite;}
+        #life{color:#ffcc00;font-weight:bold;}
+        @keyframes b{0%,100%{opacity:1;}50%{opacity:.3;}}
+    </style>
+</head>
+<body>
+    <div id="game-container">
+        <canvas id="cvs" width="1000" height="700"></canvas>
+        <div id="ui">
+            <p>STAGE: <span id="stage">1</span></p>
+            <p>MODE: <span id="state">NORMAL</span></p>
+            <p>LIFE: <span id="life">5 / 5</span></p>
+            <p>ENEMIES: <span id="cnt">5</span></p>
+        </div>
+    </div>
+    <script>
+        const c=document.getElementById('cvs'), ctx=c.getContext('2d'), 
+              UI={st:document.getElementById('state'), lf:document.getElementById('life'), ct:document.getElementById('cnt'), sg:document.getElementById('stage')}, keys={};
+        
+        window.addEventListener('keydown', e=>{
+            keys[e.key]=true;
+            if(isOver && e.key === 'Enter') resetGame(); // ゲームオーバー時にEnterでリトライ
+        }); 
+        window.addEventListener('keyup', e=>keys[e.key]=false);
+
+        let currentStage = 1;
+        const P={x:500,y:650,r:12,sp:4,lf:5,inv:0,color:'#00ffcc'};
+        let bullets = []; 
+        
+        // 敵の速度をこれまでの1/2に調整
+        const stageTemplates = {
+            1: () => [
+                {x:150,y:150,r:12,sp:1.5,a:0,fov:2.1,vDist:250,dx:1,dy:0,isRef:false},
+                {x:850,y:300,r:12,sp:1.25,a:Math.PI,fov:2.1,vDist:250,dx:-1,dy:0,isRef:false},
+                {x:300,y:100,r:12,sp:1.75,a:Math.PI/2,fov:2.1,vDist:250,dx:0,dy:1,isRef:false},
+                {x:700,y:450,r:12,sp:1.4,a:-Math.PI/2,fov:2.1,vDist:250,dx:0,dy:-1,isRef:false},
+                {x:500,y:200,r:12,sp:1.6,a:0,fov:2.1,vDist:250,dx:1,dy:0,isRef:false}
+            ],
+            2: () => [
+                {x:100,y:100,r:12,sp:2.5,a:Math.PI/4,fov:0.1,vDist:500,dx:1,dy:1,isRef:false},
+                {x:900,y:100,r:12,sp:2.25,a:Math.PI*3/4,fov:0.1,vDist:500,dx:-1,dy:1,isRef:false},
+                {x:500,y:350,r:12,sp:3.0,a:0,fov:0.1,vDist:500,dx:1,dy:0,isRef:false},
+                {x:200,y:500,r:12,sp:2.0,a:-Math.PI/2,fov:0.1,vDist:500,dx:0,dy:-1,isRef:false},
+                {x:800,y:500,r:12,sp:2.0,a:-Math.PI/2,fov:0.1,vDist:500,dx:0,dy:-1,isRef:false}
+            ]
+        };
+
+        let enemies = stageTemplates[1]();
+        let isAlert=false, hasSpawned=false, isOver=false, isClear=false;
+
+        const getDist=(x1,y1,x2,y2)=>Math.hypot(x2-x1,y2-y1);
+        const canSee=(e)=>{
+            if(getDist(e.x,e.y,P.x,P.y)>e.vDist) return false;
+            let diff=Math.atan2(P.y-e.y,P.x-e.x)-e.a;
+            return Math.abs(Math.atan2(Math.sin(diff),Math.cos(diff)))<(e.fov/2);
+        };
+        
+        const spawn=()=>{
+            if(hasSpawned)return; hasSpawned=true;
+            for(let i=0;i<30;i++){
+                let side=Math.random()>.5, pos=Math.random()>.5;
+                enemies.push({
+                    x:side?(pos?-30:c.width+30):Math.random()*c.width,
+                    y:side?Math.random()*c.height:(pos?-30:c.height+30),
+                    r:11,
+                    sp:1.1+Math.random()*0.6, // 増援の速度も1/2
+                    a:0,
+                    fov:currentStage===1?1.5:0.1, 
+                    vDist:currentStage===1?180:500,
+                    dx:0,dy:0,isRef:true,
+                    shootTimer:Math.floor(Math.random()*60)
+                });
+            }
+        };
+
+        function loadStage(num) {
+            currentStage = num;
+            UI.sg.textContent = num;
+            enemies = stageTemplates[num]();
+            bullets = [];
+            P.x = 500; P.y = 650;
+            isAlert = false; hasSpawned = false;
+            UI.st.textContent = 'NORMAL'; UI.st.className = '';
+        }
+
+        // ゲーム全体を1面からリセットする関数
+        function resetGame() {
+            P.lf = 5;
+            P.inv = 0;
+            isOver = false;
+            isClear = false;
+            UI.lf.textContent = `5 / 5`;
+            loadStage(1);
+        }
+
+        function damagePlayer() {
+            if(P.inv>0 || isOver || isClear) return;
+            P.lf--; P.inv=30; UI.lf.textContent=`${P.lf} / 5`;
+            if(P.lf<=0) isOver=true;
+        }
+
+        function update(){
+            if(isOver || isClear)return;
+            if(keys['w']||keys['W']||keys['ArrowUp'])P.y-=P.sp; if(keys['s']||keys['S']||keys['ArrowDown'])P.y+=P.sp;
+            if(keys['a']||keys['A']||keys['ArrowLeft'])P.x-=P.sp; if(keys['d']||keys['D']||keys['ArrowRight'])P.x+=P.sp;
+            P.x=Math.max(P.r,Math.min(c.width-P.r,P.x));
+            
+            if(P.y < 0) {
+                if(currentStage === 1) loadStage(2);
+                else isClear = true;
+            }
+            P.y=Math.min(c.height-P.r, P.y);
+            if(P.inv>0)P.inv--;
+
+            let spotted=false;
+
+            enemies.forEach(e=>{
+                if(!e.isRef){
+                    e.x+=e.sp*e.dx; e.y+=e.sp*e.dy;
+                    if(e.dx!==0&&(e.x>c.width-100||e.x<100)){e.dx*=-1; e.a=Math.atan2(e.dy,e.dx);}
+                    if(e.dy!==0&&(e.y>c.height-100||e.y<100)){e.dy*=-1; e.a=Math.atan2(e.dy,e.dx);}
+                }else if(isAlert){
+                    e.a=Math.atan2(P.y-e.y,P.x-e.x); 
+                    e.x+=Math.cos(e.a)*e.sp; e.y+=Math.sin(e.a)*e.sp;
+                    
+                    e.shootTimer++;
+                    if(e.shootTimer % 120 === 0) { // 射撃ペースも少しゆったりに調整
+                        bullets.push({x:e.x, y:e.y, vx:Math.cos(e.a)*3, vy:Math.sin(e.a)*3}); // 弾速を1/2の3pxに
+                    }
+                }
+                if(canSee(e))spotted=true;
+                if(getDist(e.x,e.y,P.x,P.y)<(e.r+P.r)) damagePlayer(); 
+            });
+
+            bullets.forEach((b, index)=>{
+                b.x += b.vx; b.y += b.vy;
+                if(getDist(b.x,b.y,P.x,P.y) < P.r) {
+                    damagePlayer(); 
+                    bullets.splice(index, 1);
+                }
+                if(b.x<0||b.x>c.width||b.y<0||b.y>c.height) bullets.splice(index, 1);
+            });
+
+            if(spotted){isAlert=true; UI.st.textContent='ALERT(増援接近!!)'; UI.st.className='alert'; spawn();}
+            else if(hasSpawned){UI.st.textContent='EVADE(追跡中)'; UI.st.className='alert';}
+            UI.ct.textContent=enemies.length;
+        }
+
+        function draw(){
+            ctx.clearRect(0,0,c.width,c.height);
+            ctx.strokeStyle='#1a2621'; ctx.lineWidth=1;
+            for(let i=0;i<c.width;i+=50){ctx.beginPath();ctx.moveTo(i,0);ctx.lineTo(i,c.height);ctx.stroke();}
+            for(let j=0;j<c.height;j+=50){ctx.beginPath();ctx.moveTo(0,j);ctx.lineTo(c.width,j);ctx.stroke();}
+
+            enemies.forEach(e=>{
+                ctx.fillStyle=isAlert?'rgba(0,213,255,.25)':'rgba(0,191,255,.15)';
+                ctx.beginPath();ctx.moveTo(e.x,e.y);ctx.arc(e.x,e.y,e.vDist,e.a-e.fov/2,e.a+e.fov/2);ctx.closePath();ctx.fill();
+                ctx.strokeStyle=isAlert?'rgba(0,238,255,.5)':'rgba(0,238,255,.3)';ctx.lineWidth=currentStage===1?1.5:2.5;ctx.stroke();
+            });
+            
+            ctx.fillStyle = '#ff3333';
+            bullets.forEach(b=>{ ctx.beginPath();ctx.arc(b.x,b.y,4,0,Math.PI*2);ctx.fill(); });
+
+            enemies.forEach(e=>{
+                ctx.fillStyle=e.isRef?'#ff3355':'#ffaa00';
+                ctx.beginPath();ctx.arc(e.x,e.y,e.r,0,Math.PI*2);ctx.fill();
+                ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(e.x,e.y);
+                ctx.lineTo(e.x+Math.cos(e.a)*e.r,e.y+Math.sin(e.a)*e.r);ctx.stroke();
+            });
+
+            if(P.inv<=0||Math.floor(P.inv/3)%2===0){
+                ctx.fillStyle=P.color;ctx.beginPath();ctx.arc(P.x,P.y,P.r,0,Math.PI*2);ctx.fill();
+                ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(P.x,P.y,4,0,Math.PI*2);ctx.fill();
+            }
+
+            if(isOver||isClear){
+                ctx.fillStyle='rgba(0,0,0,.85)';ctx.fillRect(0,0,c.width,c.height);
+                ctx.textAlign='center';
+                if(isOver) {
+                    ctx.fillStyle='#ff3333';ctx.font='bold 72px monospace';ctx.fillText('GAME OVER',c.width/2,c.height/2-20);
+                    ctx.fillStyle='#ccc';ctx.font='20px monospace';ctx.fillText('Enterキーでリトライします',c.width/2,c.height/2+40);
+                } else {
+                    ctx.fillStyle='#00ffcc';ctx.font='bold 72px monospace';ctx.fillText('MISSION COMPLETE',c.width/2,c.height/2-20);
+                    ctx.fillStyle='#ccc';ctx.font='20px monospace';ctx.fillText('お見事！完全隠密を達成しました',c.width/2,c.height/2+40);
+                }
+            }
+        }
+        const loop=()=>{update();draw();requestAnimationFrame(loop);}; loop();
+    </script>
+</body>
+</html>
